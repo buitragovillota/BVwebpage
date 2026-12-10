@@ -1,7 +1,11 @@
 ---
 import { actions } from "astro:actions";
+import { COMPANY_INFO } from "@/config/seoConf";
 import ChevronDown from "@/assets/icons/chevron-down.svg";
 import CheckIcon from "@/assets/icons/check.svg";
+
+// Generic failure text (rule 7): never the email provider's error.
+const errorMessage = `No pudimos enviar tu mensaje. Inténtalo de nuevo o escríbenos a ${COMPANY_INFO.email}.`;
 ---
 
 <div
@@ -19,6 +23,11 @@ import CheckIcon from "@/assets/icons/check.svg";
     action={actions.getContact}
     class="contact-form space-y-6"
   >
+    {/* Honeypot: hidden from sight and from assistive tech; must stay empty */}
+    <div class="sr-only" aria-hidden="true">
+      <input type="text" name="website" tabindex={-1} autocomplete="off" />
+    </div>
+
     <!-- Full name / Entity -->
     <div>
       <label
@@ -183,6 +192,14 @@ import CheckIcon from "@/assets/icons/check.svg";
       <p id="error_privacidad" class="mt-1 text-xs text-red-500"></p>
     </div>
 
+    <!-- Submit status (generic error on failure) -->
+    <p
+      id="form-status"
+      class="text-center text-sm text-red-500 empty:hidden"
+      aria-live="polite"
+      data-error-message={errorMessage}
+    ></p>
+
     <!-- Submit -->
     <div class="flex items-center justify-center pt-2">
       <button
@@ -202,6 +219,18 @@ import CheckIcon from "@/assets/icons/check.svg";
   const form = document.querySelector(".contact-form") as HTMLFormElement;
   const btnSubmit = document.querySelector("#btn-submit") as HTMLButtonElement;
   const originalBtnHTML = btnSubmit.innerHTML;
+  const statusEl = document.querySelector("#form-status") as HTMLParagraphElement;
+  const errorMessage = statusEl.dataset.errorMessage ?? "";
+
+  const showError = () => {
+    statusEl.textContent = errorMessage;
+    statusEl.setAttribute("role", "alert");
+  };
+
+  const clearStatus = () => {
+    statusEl.textContent = "";
+    statusEl.removeAttribute("role");
+  };
 
   const resetButton = () => {
     btnSubmit.removeAttribute("disabled");
@@ -218,6 +247,7 @@ import CheckIcon from "@/assets/icons/check.svg";
         el.textContent = "";
       }
     });
+    clearStatus();
 
     const formData = new FormData(form);
 
@@ -240,10 +270,8 @@ import CheckIcon from "@/assets/icons/check.svg";
             if (errorEl) errorEl.textContent = messages[0];
           });
         } else {
-          // Server/API error (e.g., Resend failed)
-          alert(
-            "Hubo un error al enviar el formulario. Por favor, intente nuevamente.",
-          );
+          // Any non-input error (e.g. INTERNAL_SERVER_ERROR) — never "Enviado"
+          showError();
         }
 
         // Reset button on any error
@@ -266,11 +294,9 @@ import CheckIcon from "@/assets/icons/check.svg";
       // Reset button after 3 seconds
       setTimeout(resetButton, 1000);
     } catch (error) {
-      // Network or unexpected error
+      // Network or unexpected error — never "Enviado"
       console.error(error);
-      alert(
-        "Error de conexión. Por favor, verifique su internet e intente nuevamente.",
-      );
+      showError();
       resetButton();
     }
   });
