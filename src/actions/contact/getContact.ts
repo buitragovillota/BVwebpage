@@ -1,9 +1,15 @@
 import { COMPANY_INFO } from "@/config/seoConf";
-import { defineAction, ActionError } from "astro:actions";
+import { defineAction } from "astro:actions";
 import { Resend } from "resend";
 import { z } from "astro/zod";
-
-const resend = new Resend(import.meta.env.RESEND_API_KEY);
+import {
+  escapeHtml,
+  honeypotField,
+  isHoneypotFilled,
+  phoneSchema,
+  getMailConfig,
+  sendFailure,
+} from "@/lib/contact/security";
 
 export const getContact = defineAction({
   accept: "form",
@@ -12,16 +18,18 @@ export const getContact = defineAction({
       .string()
       .min(3, "El nombre debe tener al menos 3 caracteres")
       .max(80, "El nombre debe tener menos de 80 caracteres"),
-    cargo: z.string().optional(),
-    email: z.email("Ingrese un correo electrónico válido"),
-    telefono: z
+    cargo: z
       .string()
-      .min(10, "El número de teléfono debe tener al menos 10 caracteres")
-      .regex(
-        /^[\+]?[0-9\s]+$/,
-        "El teléfono solo puede contener números, espacios y el símbolo +",
-      ),
-    asunto: z.string().optional(),
+      .max(50, "El cargo debe tener menos de 50 caracteres")
+      .optional(),
+    email: z
+      .email("Ingrese un correo electrónico válido")
+      .max(254, "El correo debe tener menos de 254 caracteres"),
+    telefono: phoneSchema,
+    asunto: z
+      .string()
+      .max(50, "El asunto debe tener menos de 50 caracteres")
+      .optional(),
     mensaje: z
       .string()
       .min(10, "El mensaje debe tener al menos 10 caracteres")
@@ -31,12 +39,38 @@ export const getContact = defineAction({
       .refine((val) => val === "true", {
         message: "Debes aceptar la política de privacidad",
       }),
+    ...honeypotField,
   }),
-  handler: async ({ nombre, cargo, email, telefono, asunto, mensaje }) => {
+  handler: async ({
+    nombre,
+    cargo,
+    email,
+    telefono,
+    asunto,
+    mensaje,
+    website,
+  }) => {
+    // Honeypot first: pretend success, send nothing (rule 3).
+    if (isHoneypotFilled(website)) {
+      return { ok: true };
+    }
+
+    // Recipient and sender only from env vars; generic error if missing (rule 1).
+    const { apiKey, to, from } = getMailConfig(COMPANY_INFO.name);
+
+    // Every visitor value is escaped once, before it reaches the HTML (rule 5).
+    const safeNombre = escapeHtml(nombre);
+    const safeCargo = escapeHtml(cargo);
+    const safeEmail = escapeHtml(email);
+    const safeTelefono = escapeHtml(telefono);
+    const safeAsunto = escapeHtml(asunto);
+    const safeMensaje = escapeHtml(mensaje);
+
     try {
-      const { data, error } = await resend.emails.send({
-        from: `${COMPANY_INFO.name} <noreply@buitragoyvillota.com>`,
-        to: COMPANY_INFO.email,
+      const { data, error } = await new Resend(apiKey).emails.send({
+        from,
+        to,
+        replyTo: email, // the visitor's address is only ever replyTo (rule 6)
         subject: `Nueva consulta — ${asunto ?? "Sin asunto"}`,
         html: `
   <div style="max-width:600px;margin:0 auto;font-family:Arial,Helvetica,sans-serif;background-color:#0d0014;">
@@ -72,7 +106,7 @@ export const getContact = defineAction({
           <span style="color:rgba(255,255,255,0.45);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;">Nombre</span>
         </td>
         <td style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-          <span style="color:#f0ece8;font-size:15px;">${nombre}</span>
+          <span style="color:#f0ece8;font-size:15px;">${safeNombre}</span>
         </td>
       </tr>
       ${
@@ -82,7 +116,7 @@ export const getContact = defineAction({
           <span style="color:rgba(255,255,255,0.45);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;">Cargo o Rol</span>
         </td>
         <td style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-          <span style="color:#f0ece8;font-size:15px;">${cargo}</span>
+          <span style="color:#f0ece8;font-size:15px;">${safeCargo}</span>
         </td>
       </tr>`
           : ""
@@ -92,7 +126,7 @@ export const getContact = defineAction({
           <span style="color:rgba(255,255,255,0.45);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;">Correo</span>
         </td>
         <td style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-          <a href="mailto:${email}" style="color:#c9a84c;font-size:15px;text-decoration:none;">${email}</a>
+          <a href="mailto:${safeEmail}" style="color:#c9a84c;font-size:15px;text-decoration:none;">${safeEmail}</a>
         </td>
       </tr>
       <tr>
@@ -100,7 +134,7 @@ export const getContact = defineAction({
           <span style="color:rgba(255,255,255,0.45);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;">Teléfono</span>
         </td>
         <td style="padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.06);">
-          <a href="tel:${telefono}" style="color:#c9a84c;font-size:15px;text-decoration:none;">${telefono}</a>
+          <a href="tel:${safeTelefono}" style="color:#c9a84c;font-size:15px;text-decoration:none;">${safeTelefono}</a>
         </td>
       </tr>
       ${
@@ -110,7 +144,7 @@ export const getContact = defineAction({
           <span style="color:rgba(255,255,255,0.45);font-size:12px;letter-spacing:0.08em;text-transform:uppercase;">Asunto Legal</span>
         </td>
         <td style="padding:10px 0;">
-          <span style="color:#f0ece8;font-size:15px;">${asunto}</span>
+          <span style="color:#f0ece8;font-size:15px;">${safeAsunto}</span>
         </td>
       </tr>`
           : ""
@@ -123,12 +157,12 @@ export const getContact = defineAction({
     </h3>
 
     <div style="background-color:#12001c;border-left:3px solid #c9a84c;padding:20px 24px;border-radius:0 6px 6px 0;margin-bottom:32px;">
-      <p style="color:rgba(240,236,232,0.8);line-height:1.7;margin:0;font-size:15px;white-space:pre-wrap;">${mensaje}</p>
+      <p style="color:rgba(240,236,232,0.8);line-height:1.7;margin:0;font-size:15px;white-space:pre-wrap;">${safeMensaje}</p>
     </div>
 
     <!-- Reply CTA -->
     <div style="text-align:center;margin-bottom:32px;">
-      <a href="mailto:${email}" style="display:inline-block;background-color:#c9a84c;color:#12001c;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:bold;letter-spacing:0.1em;text-transform:uppercase;text-decoration:none;padding:14px 32px;border-radius:6px;">
+      <a href="mailto:${safeEmail}" style="display:inline-block;background-color:#c9a84c;color:#12001c;font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:bold;letter-spacing:0.1em;text-transform:uppercase;text-decoration:none;padding:14px 32px;border-radius:6px;">
         Responder por correo
       </a>
     </div>
@@ -154,21 +188,12 @@ export const getContact = defineAction({
 </div>`,
       });
 
-      if (error) {
-        console.error("Resend error:", error);
-        throw new ActionError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: error.message,
-        });
-      }
+      // Real error only in the logs; the visitor gets the generic one (rule 7).
+      if (error) sendFailure(error);
 
       return { ok: true, data };
     } catch (err) {
-      console.error("Handler error:", err);
-      throw new ActionError({
-        code: "INTERNAL_SERVER_ERROR",
-        message: err instanceof Error ? err.message : "Unknown error occurred",
-      });
+      sendFailure(err);
     }
   },
 });
